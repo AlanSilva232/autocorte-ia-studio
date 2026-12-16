@@ -1,0 +1,26 @@
+# Download e descoberta automática do YouTube
+yt-dlp>=2025.1.15
+
+# IA (seleção de cortes virais + títulos + Whisper Groq)
+google-genai>=1.0.0
+requests>=2.32.0
+
+# Visão computacional leve para Face Tracking 9:16 em CPU
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+Pillow>=10.4.0
+
+# FFmpeg embutido (zero instalação manual no Windows)
+imageio-ffmpeg>=0.5.1
+
+# Voz neural gratuita para Intro Viral personalizada por vídeo
+edge-tts>=7.0.0
+
+# Publicação oficial YouTube Data API v3 (OAuth2)
+google-api-python-client>=2.150.0
+google-auth-oauthlib>=1.2.1
+google-auth-httplib2>=0.2.0
+
+# Utilitários e CLI
+python-dotenv>=1.0.1
+rich>=13.9.0

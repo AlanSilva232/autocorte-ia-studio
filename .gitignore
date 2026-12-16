@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+credentials/
+output/
+profiles/
+tmp/
+*.log
+.pytest_cache/
