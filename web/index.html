@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoCorte IA Studio — Cortes 9:16 Automáticos por Nicho</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-badge">✂️</div>
+      <div>
+        <h1>AutoCorte IA Studio</h1>
+        <small>Cortes 9:16 estilo TikTok • Face Tracking • Piloto Automático por Nicho</small>
+      </div>
+    </div>
+    <div class="profile-bar">
+      <span style="font-size:13px;color:var(--muted)">Canal ativo:</span>
+      <select id="profileSelect" onchange="switchProfile(this.value)"></select>
+      <button class="btn-primary" onclick="openNewProfileModal()">➕ Novo Canal por Nicho</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab-btn active" onclick="showTab('auto', this)">⚡ Gerar Automático</button>
+    <button class="tab-btn" onclick="showTab('batch', this)">📦 Lote Semanal</button>
+    <button class="tab-btn" onclick="showTab('library', this)">🎞️ Biblioteca de Cortes</button>
+    <button class="tab-btn" onclick="showTab('agenda', this)">📅 Agenda & Piloto Automático</button>
+    <button class="tab-btn" onclick="showTab('settings', this)">⚙️ Canal, Contas & APIs</button>
+  </nav>
+
+  <main>
+    <!-- Status de IA no topo -->
+    <div id="envAlert" class="card" style="display:none; border-color: rgba(250,204,21,0.5); background: rgba(250,204,21,0.06);">
+      <div class="row" style="justify-content:space-between;">
+        <div>
+          <strong>⚠️ Configure sua chave gratuita de IA (Gemini ou Groq)</strong>
+          <div style="font-size:13px;color:var(--muted);margin-top:4px;">
+            Adicione <code>GEMINI_API_KEY</code> e/ou <code>GROQ_API_KEY</code> na aba <b>⚙️ Canal, Contas & APIs</b> para a IA escolher os momentos mais virais e sincronizar legendas palavra por palavra.
+          </div>
+        </div>
+        <button class="btn-primary" onclick="document.querySelectorAll('.tab-btn')[4].click()">Configurar agora</button>
+      </div>
+    </div>
+
+    <!-- ABA 1: GERAR AUTOMÁTICO -->
+    <section id="tab-auto" class="tab-panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>⚡ Modo 100% Automático por Nicho</h2>
+          <p class="sub" id="activeProfileSummary">Carregando perfil...</p>
+          <div class="field">
+            <label>Quantos cortes 9:16 gerar agora?</label>
+            <select id="autoNumClips">
+              <option value="1" selected>1 corte viral (ritmo 40s–88s)</option>
+              <option value="2">2 cortes virais (ritmo 40s–88s)</option>
+              <option value="3">3 cortes virais (ritmo 40s–88s)</option>
+              <option value="5">5 cortes virais (ritmo 40s–88s)</option>
+            </select>
+          </div>
+          <button id="btnRunAuto" class="btn-primary" style="width:100%;padding:14px;font-size:16px;" onclick="startAutoGenerate()">
+            🎬 GERAR CORTES AUTOMATICAMENTE PELO NICHO
+          </button>
+          <p style="font-size:12px;color:var(--muted);margin-top:10px;">
+            O sistema busca vídeos inéditos do nicho no YouTube, acha os momentos mais virais com IA, recorta com Smart Face Tracking 9:16, aplica legendas dinâmicas estilo TikTok e deixa tudo pronto pra postar.
+          </p>
+        </div>
+
+        <div class="card">
+          <h2>🔗 Ou corte um vídeo específico do YouTube</h2>
+          <p class="sub">Quer cortar um podcast, entrevista ou vídeo específico? Cole o link abaixo.</p>
+          <div class="field">
+            <label>Link do vídeo do YouTube</label>
+            <input id="manualYoutubeUrl" type="url" placeholder="https://www.youtube.com/watch?v=..." />
+          </div>
+          <div class="field">
+            <label>Quantos cortes extrair deste vídeo?</label>
+            <select id="manualNumClips">
+              <option value="1">1 melhor corte</option>
+              <option value="2" selected>2 melhores cortes</option>
+              <option value="3">3 melhores cortes</option>
+              <option value="5">5 melhores cortes</option>
+            </select>
+          </div>
+          <button id="btnRunUrl" class="btn-blue" style="width:100%;padding:12px;" onclick="startUrlGenerate()">
+            ✂️ Extrair Cortes deste Vídeo
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+          <h2 style="margin:0;">📟 Log ao Vivo do Estúdio</h2>
+          <span id="jobBadge" class="pill">Pronto</span>
+        </div>
+        <div id="liveLogs" class="log-box">Aguardando comando... Clique em "GERAR CORTES AUTOMATICAMENTE PELO NICHO" para começar!</div>
+      </div>
+    </section>
+
+    <!-- ABA 2: LOTE SEMANAL -->
+    <section id="tab-batch" class="tab-panel">
+      <div class="card">
+        <h2>📦 Lote Semanal 1-Clique (Gerar + Agendar Tudo)</h2>
+        <p class="sub">
+          Gera todos os cortes da semana automaticamente a partir do nicho escolhido e já agenda no YouTube Shorts (agendamento nativo, publica mesmo com o PC desligado!), TikTok e Kwai.
+        </p>
+        <div class="grid-2">
+          <div class="field">
+            <label>Quantos dias preencher na agenda?</label>
+            <select id="batchDays">
+              <option value="3">3 dias</option>
+              <option value="5">5 dias</option>
+              <option value="7" selected>7 dias (Semana inteira)</option>
+              <option value="14">14 dias (Quinzena)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Horários diários (separados por vírgula)</label>
+            <input id="batchTimes" type="text" value="12:00, 19:00" placeholder="12:00, 19:00" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Plataformas de destino</label>
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" id="batchYt" checked style="width:auto;" /> YouTube Shorts</label>
+            <label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" id="batchTt" checked style="width:auto;" /> TikTok</label>
+            <label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" id="batchKw" checked style="width:auto;" /> Kwai (pacote pronto)</label>
+          </div>
+        </div>
+        <button id="btnRunBatch" class="btn-green" style="padding:14px 24px;font-size:16px;" onclick="startWeeklyBatch()">
+          📦 GERAR SEMANA INTEIRA + AGENDAR TUDO
+        </button>
+      </div>
+    </section>
+
+    <!-- ABA 3: BIBLIOTECA -->
+    <section id="tab-library" class="tab-panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:14px;">
+        <h2 style="margin:0;">🎞️ Cortes Prontos deste Canal</h2>
+        <button class="btn-ghost" onclick="loadClips()">🔄 Atualizar</button>
+      </div>
+      <div id="clipsGrid" class="grid-3"></div>
+    </section>
+
+    <!-- ABA 4: AGENDA & PILOTO AUTOMÁTICO -->
+    <section id="tab-agenda" class="tab-panel">
+      <div class="card">
+        <h2>🤖 Piloto Automático 100% Autônomo</h2>
+        <p class="sub">
+          Quando ligado, o sistema cria novos cortes do nicho automaticamente antes de cada horário configurado e publica sozinho nas suas contas conectadas!
+        </p>
+        <div class="grid-2">
+          <div class="field">
+            <label>Status do Piloto Automático deste canal</label>
+            <select id="apEnabled">
+              <option value="false">Desligado</option>
+              <option value="true">🟢 LIGADO (gera e publica sozinho)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Horários diários (ex: 12:00, 19:00)</label>
+            <input id="apTimes" type="text" value="12:00, 19:00" />
+          </div>
+          <div class="field">
+            <label>Antecedência para gerar o corte (minutos antes do horário)</label>
+            <input id="apLead" type="number" min="5" max="90" value="20" />
+          </div>
+          <div class="field">
+            <label>Plataformas</label>
+            <div class="row" style="margin-top:8px;">
+              <label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" id="apYt" checked style="width:auto;" /> YouTube</label>
+              <label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" id="apTt" checked style="width:auto;" /> TikTok</label>
+              <label style="display:flex;align-items:center;gap:6px;margin:0;"><input type="checkbox" id="apKw" checked style="width:auto;" /> Kwai</label>
+            </div>
+          </div>
+        </div>
+        <button class="btn-primary" onclick="saveAutopilot()">💾 Salvar Piloto Automático</button>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+          <h2 style="margin:0;">📅 Fila de Publicações Agendadas</h2>
+          <button class="btn-ghost" onclick="loadAgenda()">🔄 Atualizar Agenda</button>
+        </div>
+        <div id="agendaList"></div>
+      </div>
+    </section>
+
+    <!-- ABA 5: CONFIGURAÇÕES, CONTAS & APIS -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>🎭 Configurações do Canal / Nicho Atual</h2>
+          <div class="field"><label>Nome do Canal</label><input id="cfgName" type="text" /></div>
+          <div class="field"><label>@Handle (marca d'água discreta)</label><input id="cfgHandle" type="text" placeholder="@seucanal" /></div>
+          <div class="grid-2">
+            <div class="field"><label>Duração mínima (seg)</label><input id="cfgMinSec" type="number" min="20" max="150" /></div>
+            <div class="field"><label>Duração máxima (seg)</label><input id="cfgMaxSec" type="number" min="30" max="200" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>Modo de Enquadramento 9:16</label>
+              <select id="cfgCropMode">
+                <option value="smart_face">Smart Face Tracking + Split 2 Pessoas (Recomendado)</option>
+                <option value="split_blur">Tela 16:9 no Centro + Fundo Desfocado</option>
+                <option value="center">Recorte Central 9:16</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Cor destaque das legendas</label>
+              <input id="cfgHighlight" type="color" style="height:42px;padding:4px;" />
+            </div>
+          </div>
+          <div class="field">
+            <label><input type="checkbox" id="cfgHeadline" style="width:auto;margin-right:8px;" /> Mostrar manchete viral no topo do vídeo</label>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label style="margin-top:8px;"><input type="checkbox" id="cfgIntroEnabled" style="width:auto;margin-right:8px;" /> 🎙️ Intro viral única falada antes do corte</label>
+            </div>
+            <div class="field">
+              <label>Voz da Intro (gratuita Edge-TTS)</label>
+              <select id="cfgIntroVoice">
+                <option value="pt-BR-AntonioNeural">Antônio (Masculina Impactante)</option>
+                <option value="pt-BR-FranciscaNeural">Francisca (Feminina Dinâmica)</option>
+                <option value="auto">Alternar Automaticamente</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label>Canais favoritos do YouTube (opcional — 1 por linha, ex: @podpah)</label>
+            <textarea id="cfgSourceChannels" rows="3" placeholder="@canal1&#10;@canal2"></textarea>
+          </div>
+          <div class="field">
+            <label>Termos de busca automática no YouTube (1 por linha)</label>
+            <textarea id="cfgSearchQueries" rows="4"></textarea>
+          </div>
+          <div class="field">
+            <label>Hashtags padrão (separadas por espaço)</label>
+            <input id="cfgHashtags" type="text" />
+          </div>
+          <div class="row">
+            <button class="btn-primary" onclick="saveCurrentProfile()">💾 Salvar Alterações do Canal</button>
+            <button class="btn-danger" onclick="deleteCurrentProfile()">🗑️ Excluir Canal</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h2>🔗 Contas Conectadas (deste Canal)</h2>
+            <p class="sub">Cada canal/nicho pode ter sua própria conta do YouTube e do TikTok conectada.</p>
+            <div style="margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--border);">
+              <div class="row" style="justify-content:space-between;">
+                <strong>📺 YouTube Shorts</strong>
+                <span id="ytBadge" class="pill">Verificando...</span>
+              </div>
+              <p id="ytInfo" style="font-size:13px;color:var(--muted);margin:8px 0;"></p>
+              <div class="row">
+                <button class="btn-blue" onclick="connectYoutube()">Conectar YouTube</button>
+                <button class="btn-ghost" onclick="disconnectYoutube()">Desconectar</button>
+              </div>
+            </div>
+            <div>
+              <div class="row" style="justify-content:space-between;">
+                <strong>🎵 TikTok</strong>
+                <span id="ttBadge" class="pill">Verificando...</span>
+              </div>
+              <p id="ttInfo" style="font-size:13px;color:var(--muted);margin:8px 0;"></p>
+              <div class="row" style="margin-bottom:8px;">
+                <button class="btn-primary" onclick="startTiktokAuth()">Abrir Login TikTok</button>
+                <button class="btn-ghost" onclick="disconnectTiktok()">Desconectar</button>
+              </div>
+              <div class="row">
+                <input id="ttCallbackUrl" type="text" placeholder="Cole aqui a URL final após autorizar no TikTok" style="flex:1;" />
+                <button class="btn-green" onclick="completeTiktokAuth()">Confirmar</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>🔑 Chaves de IA (.env)</h2>
+            <p class="sub">Salvas apenas localmente no seu PC (nunca vão pro Git).</p>
+            <div class="row" style="margin-bottom:12px;">
+              <span id="geminiStatusPill" class="pill">Gemini: ...</span>
+              <span id="groqStatusPill" class="pill">Groq: ...</span>
+            </div>
+            <div class="field">
+              <label>GEMINI_API_KEY (Google AI Studio — grátis)</label>
+              <input id="envGeminiKey" type="password" placeholder="Cole nova chave Gemini para atualizar..." />
+            </div>
+            <div class="field">
+              <label>GROQ_API_KEY (Groq Whisper + Llama 3.3 — grátis e ultra-rápido)</label>
+              <input id="envGroqKey" type="password" placeholder="Cole nova chave Groq para atualizar..." />
+            </div>
+            <div class="field">
+              <label>Navegador p/ cookies YouTube (opcional — deixe vazio se não precisar)</label>
+              <select id="envCookiesBrowser">
+                <option value="">Nenhum (padrão)</option>
+                <option value="chrome">Chrome</option>
+                <option value="edge">Edge</option>
+                <option value="firefox">Firefox</option>
+              </select>
+            </div>
+            <button class="btn-green" onclick="saveEnvKeys()">💾 Salvar Chaves</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL NOVO CANAL POR NICHO -->
+  <div id="newProfileModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">➕ Criar Novo Canal Automático por Nicho</h2>
+        <button class="btn-ghost" onclick="closeNewProfileModal()">✕</button>
+      </div>
+      <p style="color:var(--muted);font-size:14px;margin-top:0;">
+        Escolha o nicho abaixo — o sistema já configura automaticamente as buscas no YouTube, critérios virais da IA, estilo de legenda e duração (40s–88s)!
+      </p>
+      <div id="nicheTemplatesGrid" class="niche-grid"></div>
+      <div class="grid-2">
+        <div class="field"><label>Nome do seu canal</label><input id="newProfName" type="text" placeholder="Ex: Cortes Finanças Milionárias" /></div>
+        <div class="field"><label>@Handle (opcional)</label><input id="newProfHandle" type="text" placeholder="@cortesfinancas" /></div>
+      </div>
+      <div class="field">
+        <label>Canais favoritos do YouTube para monitorar (opcional — deixe em branco para busca 100% automática)</label>
+        <input id="newProfChannels" type="text" placeholder="Ex: @canal1, @canal2" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn-ghost" onclick="closeNewProfileModal()">Cancelar</button>
+        <button class="btn-primary" onclick="createNewProfile()">🚀 Criar Canal & Ativar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

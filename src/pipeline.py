@@ -6,15 +6,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from src.clip_selector import select_viral_clips
+from src.clip_selector import select_viral_clips, validate_clip_words_ending
 from src.config import AppConfig
+from src.generation_lock import single_generation
 from src.history import get_used_intervals, record_generated_clip
 from src.intro_generator import generate_intro_bundle
 from src.models import GeneratedClip, SourceVideo, TranscriptSegment, ViralClipPlan
 from src.profiles import ChannelProfile, get_profile
 from src.publishers.kwai_packager import prepare_kwai_package
 from src.transcriber import extract_clip_word_timings, get_full_transcript
-from src.video_cutter import download_video_segment, render_vertical_clip
+from src.video_cutter import _reencode_cut, download_video_segment, render_vertical_clip, trim_long_silences
 from src.video_discovery import discover_candidate_videos, get_video_info
 
 
@@ -70,6 +71,33 @@ def _process_single_clip(
         log=log,
     )
 
+    temp_files: list[Path] = [raw_clip_path]
+    working_clip_path = raw_clip_path
+
+    # Validação pós-seleção: garante que o corte não termine no meio de uma frase incompleta
+    words, trim_end_sec = validate_clip_words_ending(
+        words=words,
+        clip_duration=max(1.0, plan.end_sec - plan.start_sec),
+        min_keep_sec=max(25.0, float(min(profile.clip_min_seconds, 38))),
+    )
+    if trim_end_sec is not None and trim_end_sec < (plan.end_sec - plan.start_sec) - 0.35:
+        clean_end_path = folder_path / "_raw_clip_clean_end.mp4"
+        try:
+            _reencode_cut(working_clip_path, clean_end_path, start_offset=0.0, duration=trim_end_sec)
+            working_clip_path = clean_end_path
+            temp_files.append(clean_end_path)
+            plan.end_sec = round(plan.start_sec + trim_end_sec, 2)
+            log(f"✂️ Fechamento ajustado automaticamente para fim de frase completa ({trim_end_sec:.1f}s).")
+        except Exception as exc:
+            log(f"⚠️ Não foi possível aparar o fechamento ({exc}); seguindo com o trecho original.")
+
+    # Jump cuts suaves em pausas longas de silêncio (ritmo mais ágil)
+    if config.trim_silences:
+        trimmed_path, words = trim_long_silences(working_clip_path, words, log=log)
+        if trimmed_path != working_clip_path:
+            working_clip_path = trimmed_path
+            temp_files.append(trimmed_path)
+
     intro_bundle = None
     if config.intro_enabled and plan.intro_hook:
         try:
@@ -79,12 +107,14 @@ def _process_single_clip(
                 config=config,
                 log=log,
             )
+            if intro_bundle:
+                temp_files.append(intro_bundle.audio_wav_path)
         except Exception as exc:
             log(f"⚠️ Aviso ao gerar voz da intro ({exc}); seguindo sem intro.")
             intro_bundle = None
 
     duration = render_vertical_clip(
-        raw_clip_path=raw_clip_path,
+        raw_clip_path=working_clip_path,
         output_mp4_path=final_mp4,
         srt_path=srt_path,
         thumb_path=thumb_path,
@@ -96,7 +126,7 @@ def _process_single_clip(
     )
 
     # Remove arquivos temporários para economizar disco
-    for tmp_f in (raw_clip_path, intro_bundle.audio_wav_path if intro_bundle else None):
+    for tmp_f in temp_files:
         if tmp_f and tmp_f.exists():
             try:
                 tmp_f.unlink()
@@ -159,6 +189,7 @@ def _process_single_clip(
     )
 
 
+@single_generation
 def run_url_pipeline(
     youtube_url: str,
     profile_id: str | None = None,
@@ -211,17 +242,19 @@ def run_url_pipeline(
     return results
 
 
+@single_generation
 def run_auto_niche_pipeline(
     profile_id: str | None = None,
     num_clips: int = 1,
     max_clips_per_video: int = 2,
     config: AppConfig | None = None,
     log: Callable[[str], None] | None = None,
+    on_clip: Callable[[GeneratedClip], None] | None = None,
 ) -> list[GeneratedClip]:
     """
     Modo 100% Automático por Nicho:
       1) Descobre vídeos em alta do nicho do canal (pulando vídeos já cortados)
-      2) Obtém transcrição + seleciona os melhores momentos virais 62s-88s com IA
+      2) Obtém transcrição + seleciona os melhores momentos virais (40s-88s) com IA
       3) Corta, faz Face Tracking 9:16, aplica legendas estilo TikTok e salva pronto para postar!
     """
     emit = log or (lambda _m: None)
@@ -285,6 +318,11 @@ def run_auto_niche_pipeline(
                     log=emit,
                 )
                 generated.append(clip)
+                if on_clip:
+                    try:
+                        on_clip(clip)
+                    except Exception as exc:
+                        emit(f"⚠️ Corte gerado, mas houve erro ao agendar: {exc}")
                 if len(generated) >= target_total:
                     break
         except Exception as exc:

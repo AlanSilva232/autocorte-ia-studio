@@ -8,3 +8,4 @@ profiles/
 tmp/
 *.log
 .pytest_cache/
+melhorias/

@@ -13,21 +13,33 @@ import cv2
 import numpy as np
 
 from src import profiles as profiles_mod
-from src.caption_renderer import build_caption_overlays, export_srt, group_words_into_chunks
+from src.caption_renderer import (
+    build_caption_overlays,
+    export_srt,
+    group_words_into_chunks,
+    normalize_caption_words,
+)
 from src.clip_selector import (
     _anchor_start_by_quote,
+    _compute_pacing_adjustment,
     _extract_json_block,
     _is_disclaimer_or_outro,
+    _sanitize_error,
     _snap_to_segment_boundaries,
     select_viral_clips,
+    validate_clip_words_ending,
 )
 from src.config import AppConfig
-from src.face_tracker import FaceBox, _smooth_dual_flags
+from src.face_tracker import FaceBox, _smooth_dual_flags, deduplicate_faces
 from src.history import get_used_intervals, get_used_video_ids, intervals_overlap, record_generated_clip
 from src.intro_generator import IntroBundle, _synth_whoosh_impact, _write_stereo_wav
 from src.models import SourceVideo, TranscriptSegment, WordTiming
 from src.transcriber import get_ffmpeg_exe, parse_vtt, parse_youtube_json3
-from src.video_cutter import render_vertical_clip
+from src.video_cutter import (
+    compute_split_dual_rects,
+    remap_words_for_keep_intervals,
+    render_vertical_clip,
+)
 from src.video_discovery import extract_video_id, normalize_channel_videos_url
 from web_app import AutoCorteHandler
 
@@ -38,20 +50,122 @@ class TestAutoCorteCore(unittest.TestCase):
         self.assertEqual(extract_video_id("https://youtu.be/dQw4w9WgXcQ?t=10"), "dQw4w9WgXcQ")
         self.assertEqual(normalize_channel_videos_url("@podpah"), "https://www.youtube.com/@podpah/videos")
 
-    def test_split_dual_never_splits_single_person_in_half(self) -> None:
-        two_people = [
-            FaceBox(cx=0.24, cy=0.35, fw=0.12, fh=0.18, score=0.02),
-            FaceBox(cx=0.76, cy=0.36, fw=0.12, fh=0.18, score=0.02),
+    def test_split_dual_rules_dedup_hysteresis_and_no_overlap(self) -> None:
+        # 1) Deduplicação elimina detecção duplicada / torso abaixo do rosto
+        dup_faces = [
+            FaceBox(cx=0.30, cy=0.32, fw=0.14, fh=0.20, score=0.04),
+            FaceBox(cx=0.31, cy=0.34, fw=0.13, fh=0.19, score=0.02),  # sobreposto
+            FaceBox(cx=0.31, cy=0.60, fw=0.12, fh=0.16, score=0.01),  # torso abaixo do mesmo eixo
+        ]
+        self.assertEqual(len(deduplicate_faces(dup_faces)), 1)
+
+        # 2) 2 pessoas ativas em lados opostos por >= 7 amostras -> split_dual permitido
+        two_active = [
+            FaceBox(cx=0.24, cy=0.35, fw=0.12, fh=0.18, score=0.02, activity=0.04),
+            FaceBox(cx=0.76, cy=0.36, fw=0.12, fh=0.18, score=0.02, activity=0.03),
+        ]
+        # 2 pessoas onde APENAS 1 fala -> deve ficar em tela cheia (False)!
+        only_one_talking = [
+            FaceBox(cx=0.24, cy=0.35, fw=0.12, fh=0.18, score=0.02, activity=0.05),
+            FaceBox(cx=0.76, cy=0.36, fw=0.12, fh=0.18, score=0.02, activity=0.001),
+        ]
+        # 4 pessoas em grade -> NUNCA split_dual!
+        four_people = [
+            FaceBox(cx=0.20, cy=0.25, fw=0.10, fh=0.15, score=0.02, activity=0.03),
+            FaceBox(cx=0.80, cy=0.25, fw=0.10, fh=0.15, score=0.02, activity=0.03),
+            FaceBox(cx=0.20, cy=0.68, fw=0.10, fh=0.15, score=0.02, activity=0.03),
+            FaceBox(cx=0.80, cy=0.68, fw=0.10, fh=0.15, score=0.02, activity=0.03),
         ]
         one_person_center = [
-            FaceBox(cx=0.50, cy=0.36, fw=0.22, fh=0.34, score=0.07),
+            FaceBox(cx=0.50, cy=0.36, fw=0.22, fh=0.34, score=0.07, activity=0.05),
         ]
-        # 4 amostras com 2 pessoas -> 3 amostras close-up 1 pessoa -> 4 amostras com 2 pessoas
-        seq = [two_people] * 4 + [one_person_center] * 3 + [two_people] * 4
-        flags = _smooth_dual_flags(seq, enable_dual_split=True)
-        self.assertEqual(flags[:4], [True, True, True, True])
-        self.assertEqual(flags[4:7], [False, False, False])
-        self.assertEqual(flags[7:], [True, True, True, True])
+
+        seq = [two_active] * 8 + [one_person_center] * 4 + [two_active] * 8
+        flags = _smooth_dual_flags(seq, enable_dual_split=True, min_dual_samples=7)
+        self.assertEqual(flags[:8], [True] * 8)
+        self.assertEqual(flags[8:12], [False] * 4)
+        self.assertEqual(flags[12:], [True] * 8)
+
+        # Apenas 1 falando -> tudo False (tela cheia no falante)
+        self.assertEqual(_smooth_dual_flags([only_one_talking] * 10, enable_dual_split=True), [False] * 10)
+        # 4 pessoas -> tudo False (nunca grade 3-4 painéis!)
+        self.assertEqual(_smooth_dual_flags([four_people] * 10, enable_dual_split=True), [False] * 10)
+        # Trecho curto (< 7 amostras / < 1.75s) -> histerese segura em False
+        self.assertEqual(_smooth_dual_flags([two_active] * 4, enable_dual_split=True, min_dual_samples=7), [False] * 4)
+
+        # 3) Retângulos do split_dual NUNCA se sobrepõem horizontalmente (zero duplicação!)
+        top_r, bot_r = compute_split_dual_rects(1280, 720, left_x_norm=0.28, right_x_norm=0.72, out_w=1080, out_h=1920)
+        self.assertLessEqual(top_r[2], bot_r[0])
+
+    def test_sentence_ending_validation_pacing_and_caption_normalization(self) -> None:
+        # 1) Validação pós-seleção corrige corte terminando no meio da frase ("eu não é ingratidão,")
+        words = [
+            WordTiming("Foi", 0.0, 0.4),
+            WordTiming("a", 0.4, 0.6),
+            WordTiming("melhor", 0.6, 1.0),
+            WordTiming("decisão", 1.0, 1.5),
+            WordTiming("da", 1.5, 1.7),
+            WordTiming("minha", 1.7, 2.0),
+            WordTiming("vida.", 2.0, 31.2),
+            WordTiming("Eu", 31.6, 32.0),
+            WordTiming("não", 32.0, 32.3),
+            WordTiming("é", 32.3, 32.5),
+            WordTiming("ingratidão,", 32.5, 33.1),
+        ]
+        clean_words, trim_end = validate_clip_words_ending(words, clip_duration=33.2, min_keep_sec=25.0)
+        self.assertIsNotNone(trim_end)
+        self.assertLess(trim_end, 32.0)
+        self.assertEqual(clean_words[-1].word, "vida.")
+
+        # 2) Ritmo penaliza excesso de estatísticas na 1ª metade vs entrega direta de 48s
+        segs_stats = [
+            TranscriptSegment(100.0, 140.0, "temos 10 milhões de inscritos e 50 por cento de visualizações e 200 mil seguidores e 5 milhões"),
+            TranscriptSegment(140.0, 182.0, "por isso eu decidi morar fora do brasil"),
+        ]
+        segs_direct = [
+            TranscriptSegment(200.0, 224.0, "eu decidi morar fora do brasil por segurança da família"),
+            TranscriptSegment(224.0, 248.0, "foi uma virada completa na nossa rotina"),
+        ]
+        score_stats = _compute_pacing_adjustment(segs_stats, 100.0, 182.0, "Motivo de morar fora do Brasil", "Morar fora")
+        score_direct = _compute_pacing_adjustment(segs_direct, 200.0, 248.0, "Motivo de morar fora do Brasil", "Morar fora")
+        self.assertGreater(score_direct, score_stats)
+
+        # 3) Normalização de números e expressões nas legendas + limpeza de ruídos
+        raw_words = [
+            WordTiming(">>", 0.0, 0.1),
+            WordTiming("É", 0.1, 0.3),
+            WordTiming("50", 0.3, 0.5),
+            WordTiming("/", 0.5, 0.6),
+            WordTiming("50", 0.6, 0.8),
+            WordTiming("ou", 0.8, 1.0),
+            WordTiming("80", 1.0, 1.2),
+            WordTiming("por", 1.2, 1.4),
+            WordTiming("cento", 1.4, 1.6),
+            WordTiming("de", 1.6, 1.7),
+            WordTiming("R$", 1.7, 1.9),
+            WordTiming("2", 1.9, 2.1),
+            WordTiming("milhões", 2.1, 2.5),
+            WordTiming("[Música]", 2.5, 2.8),
+        ]
+        norm = [w.word for w in normalize_caption_words(raw_words)]
+        self.assertIn("50/50", norm)
+        self.assertIn("80%", norm)
+        self.assertIn("R$2", norm)
+        self.assertNotIn(">>", norm)
+        self.assertNotIn("[Música]", norm)
+
+        # 4) Sanitização de erro nunca vaza chave de API
+        leaked = _sanitize_error("Erro com key=AIzaSySecret1234567890 e Bearer gsk_abcdef12345678", ("AIzaSySecret1234567890",))
+        self.assertNotIn("AIzaSy", leaked)
+        self.assertNotIn("gsk_abcdef", leaked)
+
+        # 5) Remapeamento de palavras após remoção de silêncio
+        remapped = remap_words_for_keep_intervals(
+            [WordTiming("oi", 0.5, 0.8), WordTiming("tudo", 5.2, 5.6)],
+            keep_intervals=[(0.0, 2.0), (5.0, 7.0)],
+        )
+        self.assertAlmostEqual(remapped[0].start, 0.5, places=2)
+        self.assertAlmostEqual(remapped[1].start, 2.2, places=2)
 
     def test_parse_youtube_json3_and_vtt(self) -> None:
         sample_json3 = json.dumps(

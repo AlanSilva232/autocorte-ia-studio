@@ -86,17 +86,17 @@ def download_video_segment(
     except Exception as exc:
         emit(f"⚠️ Download por seção falhou ({exc}); usando fallback com cache local...")
 
-    # 2) Fallback: baixa o vídeo em 720p/1080p para cache_dir e recorta com FFmpeg
+    # 2) Fallback: baixa o vídeo em 1080p para cache_dir e recorta com FFmpeg
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cached_mp4 = cache_dir / f"full_{video_id}.mp4"
+    cached_mp4 = cache_dir / f"full1080_{video_id}.mp4"
     if not cached_mp4.exists() or cached_mp4.stat().st_size < 100_000:
         emit("⬇️ Baixando vídeo fonte para cache local...")
         full_opts = _base_ydl_opts(config)
         full_opts.update(
             {
-                "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best",
+                "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080]/best",
                 "merge_output_format": "mp4",
-                "outtmpl": str(cache_dir / f"full_{video_id}.%(ext)s"),
+                "outtmpl": str(cache_dir / f"full1080_{video_id}.%(ext)s"),
             }
         )
         with yt_dlp.YoutubeDL(full_opts) as ydl:
@@ -141,32 +141,106 @@ def _crop_single_9_16(
     center_x_norm: float,
     out_w: int,
     out_h: int,
-    center_y_norm: float = 0.38,
+    center_y_norm: float = 0.36,
     face_h_norm: float = 0.28,
 ) -> np.ndarray:
-    """Recorte 9:16 inteligente centrado em (cx, cy) com zoom suave quando o rosto está distante."""
+    """
+    Recorte 9:16 inteligente centrado em (cx, cy) com zoom suave e proteção contra
+    lower-thirds/banners de patrocinador no rodapé e QR Codes nos cantos extremos.
+    """
     fh, fw = frame.shape[:2]
     target_ratio = out_w / float(out_h)  # 9/16 = 0.5625
 
-    # Se o rosto for pequeno (plano aberto), aproxima suavemente (até ~1.28x)
-    zoom_h_factor = 1.0
-    if 0.06 <= face_h_norm < 0.22:
-        zoom_h_factor = max(0.76, min(0.95, face_h_norm * 4.4))
+    # Evita os 12% inferiores (onde podcasts colocam tarjas/patrocinadores) sempre que o rosto permitir
+    safe_bottom = int(fh * 0.88) if center_y_norm < 0.62 else fh
+    avail_h = max(int(fh * 0.72), safe_bottom)
 
-    crop_h = max(int(fh * 0.65), min(fh, int(round(fh * zoom_h_factor))))
+    # Aproxima suavemente quando o rosto está distante (plano aberto)
+    zoom_h_factor = 0.96
+    if 0.06 <= face_h_norm < 0.22:
+        zoom_h_factor = max(0.74, min(0.92, face_h_norm * 4.2))
+
+    crop_h = max(int(fh * 0.62), min(avail_h, int(round(avail_h * zoom_h_factor))))
     crop_w = int(round(crop_h * target_ratio))
 
     if crop_w > fw:
         crop_w = fw
         crop_h = min(fh, int(round(crop_w / target_ratio)))
 
+    # Evita encostar nos 3% extremos laterais (QR codes / logos de canto) quando o rosto não exige
+    margin_x = int(fw * 0.03) if (fw - crop_w) > int(fw * 0.08) else 0
+    min_x0 = margin_x if center_x_norm > 0.22 else 0
+    max_x0 = (fw - crop_w - margin_x) if center_x_norm < 0.78 else (fw - crop_w)
+    if max_x0 < min_x0:
+        min_x0, max_x0 = 0, fw - crop_w
+
     cx_px = int(round(center_x_norm * fw))
     cy_px = int(round(center_y_norm * fh))
-    # Posiciona o rosto em ~38% da altura do recorte (abaixo do banner do topo, acima da legenda!)
-    x0 = max(0, min(fw - crop_w, cx_px - crop_w // 2))
-    y0 = max(0, min(fh - crop_h, cy_px - int(crop_h * 0.38)))
+    # Posiciona o rosto em ~36% da altura (abaixo da manchete, bem acima da legenda)
+    x0 = max(min_x0, min(max_x0, cx_px - crop_w // 2))
+    y0 = max(0, min(avail_h - crop_h, cy_px - int(crop_h * 0.36)))
     cropped = frame[y0 : y0 + crop_h, x0 : x0 + crop_w]
     return cv2.resize(cropped, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+
+
+def compute_split_dual_rects(
+    fw: int,
+    fh: int,
+    left_x_norm: float,
+    right_x_norm: float,
+    out_w: int,
+    out_h: int,
+    left_y_norm: float = 0.36,
+    right_y_norm: float = 0.36,
+    left_h_norm: float = 0.20,
+    right_h_norm: float = 0.20,
+) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """
+    Calcula os retângulos (x0, y0, x1, y1) do painel superior (esquerdo) e inferior (direito)
+    garantindo matematicamente:
+      - ZERO sobreposição horizontal (x1_left <= mid_x <= x0_right) -> nunca duplica a mesma pessoa!
+      - Margem inferior segura contra lower-thirds/banners de patrocinador e cantos com QR Code
+      - Rosto do painel de cima abaixo da manchete (~50%) e rosto de baixo acima da legenda (~29%)
+    """
+    half_h = out_h // 2
+    panel_ratio = out_w / float(half_h)  # 1080 / 960 = 1.125
+    mid_x = max(int(fw * 0.25), min(int(fw * 0.75), int(round(((left_x_norm + right_x_norm) * 0.5) * fw))))
+    safe_bottom = int(fh * 0.87)
+
+    def calc_panel(
+        cx_norm: float,
+        cy_norm: float,
+        face_h: float,
+        target_y_frac: float,
+        bound_x_min: int,
+        bound_x_max: int,
+    ) -> tuple[int, int, int, int]:
+        avail_w = max(32, bound_x_max - bound_x_min)
+        avail_h = max(32, safe_bottom if cy_norm < 0.65 else fh)
+
+        desired_crop_h = int(round(fh * max(0.46, min(0.70, face_h * 3.4))))
+        crop_h = max(int(fh * 0.42), min(avail_h, desired_crop_h))
+        crop_w = int(round(crop_h * panel_ratio))
+
+        # Trava estrita dentro da sua metade (impede sobreposição/duplicação de pessoa!)
+        if crop_w > avail_w:
+            crop_w = avail_w
+            crop_h = min(avail_h, max(32, int(round(crop_w / panel_ratio))))
+
+        cx_px = int(round(cx_norm * fw))
+        cy_px = int(round(cy_norm * fh))
+        x0 = max(bound_x_min, min(bound_x_max - crop_w, cx_px - crop_w // 2))
+        y0 = max(0, min(avail_h - crop_h, cy_px - int(crop_h * target_y_frac)))
+        return (x0, y0, x0 + crop_w, y0 + crop_h)
+
+    # Pequena margem nas bordas externas (2%) quando há espaço para cortar QR Codes de canto
+    outer_pad = int(fw * 0.02)
+    left_min = outer_pad if left_x_norm > 0.18 else 0
+    right_max = (fw - outer_pad) if right_x_norm < 0.82 else fw
+
+    top_rect = calc_panel(left_x_norm, left_y_norm, left_h_norm, target_y_frac=0.50, bound_x_min=left_min, bound_x_max=mid_x)
+    bot_rect = calc_panel(right_x_norm, right_y_norm, right_h_norm, target_y_frac=0.29, bound_x_min=mid_x, bound_x_max=right_max)
+    return top_rect, bot_rect
 
 
 def _crop_split_dual(
@@ -180,37 +254,232 @@ def _crop_split_dual(
     left_h_norm: float = 0.20,
     right_h_norm: float = 0.20,
 ) -> np.ndarray:
-    """
-    Layout Split-Screen vertical estilo podcast viral com ZOOM 2D focado em cada rosto:
-      - Painel superior posiciona o rosto em ~54% (nunca fica atrás da manchete do topo!)
-      - Painel inferior posiciona o rosto em ~34% (nunca fica atrás da legenda!)
-    """
+    """Layout Split-Screen vertical (máx. 2 painéis) sem sobreposição horizontal entre as pessoas."""
     fh, fw = frame.shape[:2]
     half_h = out_h // 2
-    panel_ratio = out_w / float(half_h)  # 1080 / 960 = 1.125
-
-    def grab_face_panel(cx_norm: float, cy_norm: float, face_h: float, target_y_frac: float) -> np.ndarray:
-        # Zoom proporcional ao tamanho do rosto (enchendo bem o painel sem mostrar a mesa inteira)
-        desired_crop_h = int(round(fh * max(0.52, min(0.76, face_h * 3.8))))
-        crop_h = max(int(fh * 0.50), min(fh, desired_crop_h))
-        crop_w = int(round(crop_h * panel_ratio))
-        if crop_w > fw * 0.65:
-            # Limita largura para os dois painéis não pegarem a mesma área do centro
-            crop_w = int(fw * 0.65)
-            crop_h = min(fh, int(round(crop_w / panel_ratio)))
-
-        cx_px = int(round(cx_norm * fw))
-        cy_px = int(round(cy_norm * fh))
-        x0 = max(0, min(fw - crop_w, cx_px - crop_w // 2))
-        y0 = max(0, min(fh - crop_h, cy_px - int(crop_h * target_y_frac)))
-        patch = frame[y0 : y0 + crop_h, x0 : x0 + crop_w]
-        return cv2.resize(patch, (out_w, half_h), interpolation=cv2.INTER_LINEAR)
-
-    top = grab_face_panel(left_x_norm, left_y_norm, left_h_norm, target_y_frac=0.54)
-    bottom = grab_face_panel(right_x_norm, right_y_norm, right_h_norm, target_y_frac=0.34)
+    (lx0, ly0, lx1, ly1), (rx0, ry0, rx1, ry1) = compute_split_dual_rects(
+        fw=fw,
+        fh=fh,
+        left_x_norm=left_x_norm,
+        right_x_norm=right_x_norm,
+        out_w=out_w,
+        out_h=out_h,
+        left_y_norm=left_y_norm,
+        right_y_norm=right_y_norm,
+        left_h_norm=left_h_norm,
+        right_h_norm=right_h_norm,
+    )
+    top = cv2.resize(frame[ly0:ly1, lx0:lx1], (out_w, half_h), interpolation=cv2.INTER_LINEAR)
+    bottom = cv2.resize(frame[ry0:ry1, rx0:rx1], (out_w, half_h), interpolation=cv2.INTER_LINEAR)
     combined = np.vstack([top, bottom])
     combined[half_h - 3 : half_h + 3, :] = (16, 18, 26)
     return combined
+
+
+def detect_speech_keep_intervals(
+    video_path: Path,
+    min_silence_sec: float = 0.95,
+    keep_pad_sec: float = 0.14,
+    threshold_db: float = -36.0,
+) -> tuple[list[tuple[float, float]], float]:
+    """
+    Detecta pausas longas de silêncio (>= min_silence_sec) no áudio do corte e devolve
+    os intervalos de fala a manter (jump cuts suaves mantendo respiro natural).
+    """
+    ffmpeg = get_ffmpeg_exe()
+    sr = 16000
+    res = subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(video_path),
+            "-vn",
+            "-f",
+            "f32le",
+            "-ac",
+            "1",
+            "-ar",
+            str(sr),
+            "pipe:1",
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    audio = np.frombuffer(res.stdout, dtype=np.float32)
+    total_dur = len(audio) / float(sr)
+    if total_dur < 6.0:
+        return [(0.0, total_dur)], total_dur
+
+    win_sec = 0.05  # janelas de 50ms
+    win_n = int(sr * win_sec)
+    n_wins = len(audio) // win_n
+    if n_wins <= 2:
+        return [(0.0, total_dur)], total_dur
+
+    frames = audio[: n_wins * win_n].reshape(n_wins, win_n)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    # Limiar adaptativo: nunca corta fala baixa, só silêncio real relativo ao nível do áudio
+    ref_rms = float(np.percentile(rms, 85))
+    abs_thresh = 10.0 ** (threshold_db / 20.0)
+    thresh = min(abs_thresh, max(0.004, ref_rms * 0.14))
+    is_silent = rms < thresh
+
+    # Encontra blocos contínuos de silêncio >= min_silence_sec
+    min_sil_wins = int(round(min_silence_sec / win_sec))
+    pad_wins = int(round(keep_pad_sec / win_sec))
+
+    cut_ranges: list[tuple[float, float]] = []
+    i = 0
+    while i < n_wins:
+        if not is_silent[i]:
+            i += 1
+            continue
+        j = i
+        while j < n_wins and is_silent[j]:
+            j += 1
+        # Evita cortar o início/fim absoluto se muito curto; mantém pad natural nos dois lados
+        if (j - i) >= min_sil_wins and i > 2 and j < n_wins - 2:
+            c_start = (i + pad_wins) * win_sec
+            c_end = (j - pad_wins) * win_sec
+            if c_end - c_start >= 0.40:
+                cut_ranges.append((c_start, c_end))
+        i = j
+
+    if not cut_ranges:
+        return [(0.0, total_dur)], total_dur
+
+    keep: list[tuple[float, float]] = []
+    cursor = 0.0
+    for cs, ce in cut_ranges:
+        if cs > cursor + 0.1:
+            keep.append((round(cursor, 3), round(cs, 3)))
+        cursor = ce
+    if total_dur > cursor + 0.1:
+        keep.append((round(cursor, 3), round(total_dur, 3)))
+    return keep, total_dur
+
+
+def remap_words_for_keep_intervals(
+    words: list[WordTiming],
+    keep_intervals: list[tuple[float, float]],
+) -> list[WordTiming]:
+    """Remapeia timestamps de palavras após remoção suave de silêncios (jump cuts)."""
+    if not keep_intervals or len(keep_intervals) <= 1:
+        return words
+
+    # Constrói offsets acumulados para cada segmento mantido
+    mapped_segs: list[tuple[float, float, float]] = []  # (orig_start, orig_end, new_start)
+    acc = 0.0
+    for s, e in keep_intervals:
+        mapped_segs.append((s, e, acc))
+        acc += max(0.0, e - s)
+
+    def map_t(t: float) -> float:
+        for os_, oe_, ns_ in mapped_segs:
+            if t <= os_:
+                return ns_
+            if os_ <= t <= oe_:
+                return ns_ + (t - os_)
+        return acc
+
+    out: list[WordTiming] = []
+    for w in words:
+        ns = map_t(w.start)
+        ne = max(ns + 0.07, map_t(w.end))
+        if out and ns < out[-1].end:
+            out[-1].end = max(out[-1].start + 0.05, ns)
+        out.append(WordTiming(word=w.word, start=round(ns, 3), end=round(ne, 3)))
+    return out
+
+
+def trim_long_silences(
+    raw_clip_path: Path,
+    words: list[WordTiming],
+    log: Callable[[str], None] | None = None,
+) -> tuple[Path, list[WordTiming]]:
+    """
+    Remove pausas longas de silêncio (>= 0.95s) com jump cuts suaves, deixando o ritmo
+    mais ágil no TikTok/Shorts e mantendo as legendas 100% sincronizadas.
+    """
+    emit = log or (lambda _m: None)
+    try:
+        keep, total_dur = detect_speech_keep_intervals(raw_clip_path)
+    except Exception:
+        return raw_clip_path, words
+
+    kept_dur = sum(e - s for s, e in keep)
+    saved = total_dur - kept_dur
+    if len(keep) <= 1 or saved < 0.65 or len(keep) > 20:
+        return raw_clip_path, words
+
+    trimmed_path = raw_clip_path.with_name("_raw_clip_trimmed.mp4")
+    ffmpeg = get_ffmpeg_exe()
+    parts: list[str] = []
+    v_labels: list[str] = []
+    a_labels: list[str] = []
+    for idx, (s, e) in enumerate(keep):
+        dur = max(0.1, e - s)
+        fade_d = min(0.02, dur * 0.15)
+        parts.append(f"[0:v]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[v{idx}];")
+        parts.append(
+            f"[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={max(0.0, dur - fade_d):.3f}:d={fade_d:.3f}[a{idx}];"
+        )
+        v_labels.append(f"[v{idx}]")
+        a_labels.append(f"[a{idx}]")
+
+    concat_inputs = "".join(f"{v}{a}" for v, a in zip(v_labels, a_labels))
+    filter_complex = "".join(parts) + f"{concat_inputs}concat=n={len(keep)}:v=1:a=1[vout][aout]"
+
+    try:
+        subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(raw_clip_path),
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "19",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                str(trimmed_path),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        if trimmed_path.exists() and trimmed_path.stat().st_size > 50_000:
+            emit(f"⚡ Jump cuts suaves: removidos {saved:.1f}s de pausas longas ({len(keep) - 1} corte(s)).")
+            new_words = remap_words_for_keep_intervals(words, keep)
+            return trimmed_path, new_words
+    except Exception as exc:
+        emit(f"⚠️ Jump cut de silêncio ignorado ({exc}); seguindo com áudio contínuo.")
+        if trimmed_path.exists():
+            try:
+                trimmed_path.unlink()
+            except OSError:
+                pass
+    return raw_clip_path, words
 
 
 def _render_split_blur(frame: np.ndarray, out_w: int, out_h: int) -> np.ndarray:
@@ -299,10 +568,13 @@ def render_vertical_clip(
     )
     watermark_ov = build_watermark_overlay(config.channel_handle, config)
 
-    # Posições verticais seguras (manchete bem no topo para NUNCA tampar rostos!)
+    # Posições verticais seguras:
+    # - Manchete bem no topo (nunca tampa rostos)
+    # - Legenda em single: 70%; em split_dual: 76.5% (abaixo do rosto do painel inferior!)
     headline_y = int(out_h * 0.032)
-    caption_y = int(out_h * 0.70)
-    watermark_y = int(out_h * 0.885)
+    caption_y_single = int(out_h * 0.70)
+    caption_y_split = int(out_h * 0.765)
+    watermark_y = int(out_h * 0.905)
 
     # 3) Pipe de vídeo raw BGR direto para FFmpeg + áudio (intro + original) normalizado
     # IMPORTANTE: usar arquivo de log (não PIPE) no stderr evita deadlock de buffer no Windows!
@@ -423,35 +695,41 @@ def render_vertical_clip(
         stderr=log_fp,
     )
 
-    def _compose_vertical_frame(frame: np.ndarray, idx: int) -> np.ndarray:
+    def _compose_vertical_frame(frame: np.ndarray, idx: int) -> tuple[np.ndarray, str]:
         if crop_mode == "split_blur":
-            return _render_split_blur(frame, out_w, out_h)
+            return _render_split_blur(frame, out_w, out_h), "single"
         if crop_mode == "center":
-            return _crop_single_9_16(frame, 0.5, out_w, out_h)
+            return _crop_single_9_16(frame, 0.5, out_w, out_h), "single"
         dec = (
             decisions[idx]
             if idx < len(decisions)
             else (decisions[-1] if decisions else FrameCropDecision("single", 0.5))
         )
         if dec.mode == "split_dual":
-            return _crop_split_dual(
+            return (
+                _crop_split_dual(
+                    frame,
+                    dec.left_x,
+                    dec.right_x,
+                    out_w,
+                    out_h,
+                    left_y_norm=dec.left_y,
+                    right_y_norm=dec.right_y,
+                    left_h_norm=dec.left_h,
+                    right_h_norm=dec.right_h,
+                ),
+                "split_dual",
+            )
+        return (
+            _crop_single_9_16(
                 frame,
-                dec.left_x,
-                dec.right_x,
+                dec.center_x,
                 out_w,
                 out_h,
-                left_y_norm=dec.left_y,
-                right_y_norm=dec.right_y,
-                left_h_norm=dec.left_h,
-                right_h_norm=dec.right_h,
-            )
-        return _crop_single_9_16(
-            frame,
-            dec.center_x,
-            out_w,
-            out_h,
-            center_y_norm=dec.center_y,
-            face_h_norm=dec.face_h,
+                center_y_norm=dec.center_y,
+                face_h_norm=dec.face_h,
+            ),
+            "single",
         )
 
     cap = cv2.VideoCapture(str(raw_clip_path))
@@ -470,11 +748,17 @@ def render_vertical_clip(
             if not ret:
                 break
 
-            canvas = _compose_vertical_frame(frame, frame_idx)
+            canvas, active_layout = _compose_vertical_frame(frame, frame_idx)
 
             # Na primeira leitura, gera e envia os frames da Intro usando o próprio frame real do vídeo!
             if has_intro and intro_bundle and not intro_written:
-                intro_frames = render_intro_frames(canvas, intro_bundle, fps=src_fps, config=config)
+                # Para a intro, garante fundo em plano único focado no rosto (mais limpo que split)
+                intro_bg = (
+                    _crop_single_9_16(frame, 0.5, out_w, out_h)
+                    if active_layout == "split_dual"
+                    else canvas
+                )
+                intro_frames = render_intro_frames(intro_bg, intro_bundle, fps=src_fps, config=config)
                 assert proc.stdin is not None
                 for iframe in intro_frames:
                     if watermark_ov is not None:
@@ -487,13 +771,14 @@ def render_vertical_clip(
             if headline_ov is not None:
                 alpha_blend_into(canvas, headline_ov[0], headline_ov[1], headline_y)
 
-            # Avança ponteiro de legenda em O(1)
+            # Avança ponteiro de legenda em O(1) e usa altura segura conforme o layout
             while ov_idx < ov_count and caption_overlays[ov_idx].end < t_sec:
                 ov_idx += 1
             if ov_idx < ov_count:
                 cur_ov = caption_overlays[ov_idx]
                 if cur_ov.start <= t_sec <= cur_ov.end:
-                    alpha_blend_into(canvas, cur_ov.bgr, cur_ov.alpha, caption_y)
+                    active_cap_y = caption_y_split if active_layout == "split_dual" else caption_y_single
+                    alpha_blend_into(canvas, cur_ov.bgr, cur_ov.alpha, active_cap_y)
 
             if watermark_ov is not None:
                 alpha_blend_into(canvas, watermark_ov[0], watermark_ov[1], watermark_y)

@@ -217,7 +217,7 @@ class ChannelProfile:
     search_queries: list[str] = field(default_factory=list)
     source_channels: list[str] = field(default_factory=list)
     clip_criteria: str = ""
-    clip_min_seconds: int = 62
+    clip_min_seconds: int = 40
     clip_max_seconds: int = 88
     crop_mode: str = "smart_face"
     show_top_headline: bool = True
@@ -305,7 +305,7 @@ class ChannelProfile:
             search_queries=[str(q).strip() for q in (data.get("search_queries") or []) if str(q).strip()],
             source_channels=[str(c).strip() for c in (data.get("source_channels") or []) if str(c).strip()],
             clip_criteria=str(data.get("clip_criteria") or tpl.get("clip_criteria") or ""),
-            clip_min_seconds=max(20, min(180, int(data.get("clip_min_seconds", 62) or 62))),
+            clip_min_seconds=max(20, min(180, int(data.get("clip_min_seconds", 40) or 40))),
             clip_max_seconds=max(30, min(240, int(data.get("clip_max_seconds", 88) or 88))),
             crop_mode=str(data.get("crop_mode") or tpl.get("crop_mode") or "smart_face"),
             show_top_headline=bool(data.get("show_top_headline", tpl.get("show_top_headline", True))),
@@ -335,7 +335,7 @@ def _default_profile() -> ChannelProfile:
         search_queries=list(tpl["search_queries"]),
         source_channels=[],
         clip_criteria=tpl["clip_criteria"],
-        clip_min_seconds=62,
+        clip_min_seconds=40,
         clip_max_seconds=88,
         crop_mode=tpl["crop_mode"],
         show_top_headline=tpl["show_top_headline"],
@@ -475,7 +475,7 @@ def create_profile(payload: dict[str, Any]) -> ChannelProfile:
             search_queries=queries,
             source_channels=channels,
             clip_criteria=str(payload.get("clip_criteria") or tpl.get("clip_criteria") or "").strip(),
-            clip_min_seconds=max(20, min(180, int(payload.get("clip_min_seconds", 62) or 62))),
+            clip_min_seconds=max(20, min(180, int(payload.get("clip_min_seconds", 40) or 40))),
             clip_max_seconds=max(30, min(240, int(payload.get("clip_max_seconds", 88) or 88))),
             crop_mode=str(payload.get("crop_mode") or tpl.get("crop_mode") or "smart_face").strip().lower(),
             show_top_headline=bool(payload.get("show_top_headline", tpl.get("show_top_headline", True))),

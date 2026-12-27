@@ -229,24 +229,29 @@ def render_intro_frames(
 ) -> list[np.ndarray]:
     """
     Gera os frames 9:16 de alto impacto da Intro:
-      - Fundo real do próprio vídeo com zoom punch-in suave + desfoque cinematográfico escuro
-      - Legendas gigantes palavra-por-palavra no centro da tela
+      - Fundo real do próprio vídeo com zoom punch-in suave + leve vinheta na parte inferior
+      - Legendas gigantes palavra-por-palavra posicionadas na FAIXA INFERIOR SEGURA (y ≈ 66%),
+        deixando o rosto (olhos e boca) do convidado 100% visível e nunca coberto!
       - Micro-flash branco nos 3 últimos frames para transição limpa pro corte!
     """
     out_h, out_w = base_frame_9_16.shape[:2]
     total_frames = max(1, int(round(intro_bundle.duration * fps)))
 
-    # Prepara fundo estilizado do próprio corte (blur cinematográfico + escurecimento)
-    bg_blur = cv2.GaussianBlur(base_frame_9_16, (25, 25), 0)
-    bg_dark = (bg_blur.astype(np.float32) * 0.45).astype(np.uint8)
+    # Desfoque mais leve na metade superior (preserva expressão do rosto) + gradiente escuro embaixo
+    bg_blur = cv2.GaussianBlur(base_frame_9_16, (15, 15), 0)
+    bg_dark = (bg_blur.astype(np.float32) * 0.58).astype(np.uint8)
+    # Gradiente escuro na metade inferior para leitura impecável da legenda gigante da intro
+    grad_y = np.linspace(0.88, 0.35, out_h, dtype=np.float32).reshape(out_h, 1, 1)
+    bg_dark = np.clip(bg_dark.astype(np.float32) * grad_y, 0, 255).astype(np.uint8)
 
-    # Config temporária com fonte maior para a legenda de impacto da intro
+    # Config temporária com fonte grande para a legenda de impacto da intro
     intro_cfg = AppConfig(**dict(config.__dict__))
-    intro_cfg.caption_font_size = max(84, int(config.caption_font_size * 1.18))
+    intro_cfg.caption_font_size = max(78, int(config.caption_font_size * 1.12))
     intro_cfg.caption_words_per_chunk = 3
     _chunks, overlays = build_caption_overlays(intro_bundle.words, intro_cfg)
 
-    caption_y = int(out_h * 0.42)
+    # Posiciona a legenda gigante no terço inferior seguro (abaixo do queixo/peito — nunca sobre olhos/boca!)
+    caption_y = int(out_h * 0.65)
     frames: list[np.ndarray] = []
     ov_idx = 0
     ov_count = len(overlays)

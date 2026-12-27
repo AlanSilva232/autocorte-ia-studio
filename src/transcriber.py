@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
 import requests
 
-from src.config import AppConfig
+from src.config import ROOT_DIR, AppConfig
 from src.models import TranscriptSegment, WordTiming
 
 
@@ -16,11 +18,37 @@ GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 
 
 def get_ffmpeg_exe() -> str:
+    """
+    Retorna o caminho do FFmpeg e garante que um executável chamado exatamente `ffmpeg.exe`
+    esteja no PATH do processo (necessário para `yt_dlp.downloader.external.FFmpegFD.available()`
+    funcionar no download parcial por seção sem baixar o vídeo inteiro!).
+    """
     try:
         import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
-        return "ffmpeg"
+        exe = shutil.which("ffmpeg") or "ffmpeg"
+
+    if exe and exe != "ffmpeg" and not shutil.which("ffmpeg"):
+        try:
+            bin_dir = ROOT_DIR / "tmp" / "bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            shim = bin_dir / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+            if not shim.exists() or shim.stat().st_size != Path(exe).stat().st_size:
+                try:
+                    if shim.exists():
+                        shim.unlink()
+                    os.link(exe, shim)
+                except OSError:
+                    shutil.copy2(exe, shim)
+            bin_str = str(bin_dir.resolve())
+            cur_path = os.environ.get("PATH", "")
+            if bin_str not in cur_path:
+                os.environ["PATH"] = f"{bin_str}{os.pathsep}{cur_path}"
+        except Exception:
+            pass
+
+    return exe
 
 
 def _base_ydl_opts(config: AppConfig) -> dict[str, Any]:
@@ -531,16 +559,18 @@ def _normalize_word_timings(words: list[WordTiming], max_duration: float) -> lis
     return cleaned
 
 
-def format_transcript_for_llm(
+def split_transcript_for_llm(
     segments: list[TranscriptSegment],
     max_chars: int = 42000,
+    overlap_lines: int = 40,
     video_duration: float = 0.0,
-) -> str:
+) -> list[str]:
     """
     Formata a transcrição usando SEGUNDOS INTEIROS exatos `[1245s]` para o LLM
     NUNCA precisar converter HH:MM:SS de cabeça (evitando erros de timestamp).
     Em vídeos longos (> 6 min), remove automaticamente os primeiros 45s (vinheta/intro)
     e os últimos 95s (aviso legal, tela 'Assista Também' e encerramento).
+    Vídeos longos são divididos em blocos (com sobreposição) para a IA ler tudo.
     """
     total_dur = video_duration or (segments[-1].end if segments else 0.0)
     trim_start = 45.0 if total_dur >= 360.0 else 0.0
@@ -556,16 +586,25 @@ def format_transcript_for_llm(
         sec_int = int(max(0, round(seg.start)))
         lines.append(f"[{sec_int}s] {seg.text}")
 
-    joined = "\n".join(lines)
-    if len(joined) <= max_chars:
-        return joined
+    blocks: list[str] = []
+    start = 0
+    while start < len(lines):
+        end, size = start, 0
+        while end < len(lines) and (end == start or size + len(lines[end]) + 1 <= max_chars):
+            size += len(lines[end]) + 1
+            end += 1
+        blocks.append("\n".join(lines[start:end]))
+        if end >= len(lines):
+            break
+        start = max(start + 1, end - overlap_lines)
+    return blocks
 
-    # Para vídeos muito longos (>2h), mantém blocos contínuos de 45 linhas distribuídos no vídeo inteiro
-    sampled: list[str] = []
-    block_size = 45
-    stride = max(block_size, int(block_size * (len(joined) / max_chars)))
-    for i in range(0, len(lines), stride):
-        sampled.extend(lines[i : i + block_size])
-        sampled.append("...")
-    result = "\n".join(sampled)
-    return result[:max_chars]
+
+def format_transcript_for_llm(
+    segments: list[TranscriptSegment],
+    max_chars: int = 42000,
+    video_duration: float = 0.0,
+) -> str:
+    """Compatibilidade: retorna o primeiro bloco formatado da transcrição."""
+    blocks = split_transcript_for_llm(segments, max_chars=max_chars, video_duration=video_duration)
+    return blocks[0] if blocks else ""

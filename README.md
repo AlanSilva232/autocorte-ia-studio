@@ -6,13 +6,15 @@
 ![OpenCV](https://img.shields.io/badge/OpenCV-YuNet%202D%20Tracking-5C3EE8?logo=opencv&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-1080x1920%209%3A16-007808?logo=ffmpeg&logoColor=white)
 ![Gemini & Groq](https://img.shields.io/badge/IA-Gemini%20%2B%20Groq%20Failover-FACC15?logo=google&logoColor=black)
-![Tests](https://img.shields.io/badge/Tests-9%2F9%20Passing-22C55E)
+![Tests](https://img.shields.io/badge/Tests-28%2F28%20Passing-22C55E)
 
 ---
 
 ## 🎯 Visão Geral
 
-O **AutoCorte IA Studio** transforma vídeos longos do YouTube (podcasts, entrevistas, palestras, stand-up, debates esportivos e mais) em **cortes virais 9:16 (`1080×1920`, 62s–88s)** prontos para monetização no TikTok e YouTube Shorts — **de forma 100% automática a partir apenas da escolha do nicho**.
+O **AutoCorte IA Studio** transforma vídeos longos do YouTube (podcasts, entrevistas, palestras, stand-up, debates esportivos e mais) em **cortes verticais 9:16 (`1080×1920`, priorizando 40s–60s para ritmo ágil ou até 88s quando a história sustenta)** otimizados para **TikTok, YouTube Shorts, Reels e Kwai** — **de forma automática a partir da escolha do nicho**.
+
+> ⚠️ **Nota sobre políticas das plataformas:** a elegibilidade a programas de monetização depende das regras vigentes de cada plataforma (originalidade, transformação editorial, direitos autorais e critérios de conta), não apenas da duração do vídeo.
 
 ```text
 [Escolha do Nicho / Canal]
@@ -58,24 +60,26 @@ O **AutoCorte IA Studio** transforma vídeos longos do YouTube (podcasts, entrev
 - Suporta opcionalmente **canais favoritos do YouTube** (`@handle`) ou **colar qualquer link manual**.
 
 ### 🧠 Seleção Cirúrgica de Cortes Virais com IA
-- **Failover automático entre modelos Gemini** (`gemini-3.5-flash-lite → 3.1-flash-lite → 3.8-flash → ...`) e **Groq (`llama-3.3-70b-versatile`)**.
+- **Failover automático entre modelos ativos do Gemini** (`gemini-3.5-flash-lite → 3.1-flash-lite → 3.8-flash → 3.5-flash → 3.7-flash → 3.6-flash`, pulando modelos descontinuados automaticamente) e **Groq (`llama-3.3-70b-versatile`)**, logando claramente qual modelo respondeu e o motivo de cada falha (sem vazar chaves).
 - **Schema estruturado Pydantic (`response_schema`)** garantindo JSON válido e timestamps precisos em segundos.
-- **Ancoragem semântica pela fala real (`opening_quote`):** confirma na transcrição que o trecho escolhido começa exatamente na frase certa.
-- **Filtro anti-vinheta / anti-encerramento:** ignora automaticamente aberturas, avisos legais, propagandas e telas de *"Assista Também"*.
+- **Ritmo e entrega rápida:** prioriza cortes de **40–60s** (usando até 88s apenas quando a história sustenta), penaliza enrolação/estatísticas longas entre o gancho e a resposta, e exige que a promessa do título/intro seja respondida dentro do corte.
+- **Fechamento em frase completa + validação pós-seleção:** estende ou recua automaticamente para fronteiras de frase completa e apara qualquer final incompleto antes de renderizar, além de aplicar **jump cuts suaves** em pausas longas de silêncio (`>= 0,95s`).
+- **Ancoragem semântica pela fala real (`opening_quote`)** e **filtro anti-vinheta / anti-encerramento** (bloqueia aberturas, avisos legais, patrocínios e telas de *"Assista Também"*).
 
 ### 🎙️ Intro Viral Única por Vídeo (Retenção nos 3 Primeiros Segundos)
 - Para cada corte, a IA escreve uma frase única de abertura sobre o assunto exato do vídeo (ex: *"Olha o que ele falou sobre trabalhar em navios!"*).
-- Narrada com voz neural brasileira gratuita (**Edge-TTS**: Antônio ou Francisca), acompanhada de **zoom punch-in** no frame real do corte, **legendas gigantes palavra-por-palavra**, **whoosh + sub-impacto cinematográfico** e micro-flash na virada pro corte.
+- Narrada com voz neural brasileira gratuita (**Edge-TTS**: Antônio ou Francisca), acompanhada de **zoom punch-in** no frame real do corte, **legendas gigantes posicionadas na faixa inferior segura (nunca cobrindo olhos/boca)**, **whoosh + sub-impacto cinematográfico** e micro-flash na virada pro corte.
 
-### 🎯 Smart Face Tracking 2D + Split-Screen Automático (Roda em CPU!)
+### 🎯 Smart Face Tracking 2D + Split-Screen Conservador (Roda em CPU!)
 - Detecção neural **YuNet (`FaceDetectorYN` no OpenCV 5)** carregada em memória (100% compatível com caminhos acentuados no Windows) sem exigir GPU dedicada.
-- **Detector híbrido de troca de câmera** (Histograma HSV + diferença estrutural de pixels): detecta cortes entre câmera aberta e close-up mesmo no mesmo estúdio.
-- **Split-Screen 2D com zoom focado nos rostos** apenas quando existem realmente 2 pessoas em lados opostos — voltando instantaneamente para tela cheia 9:16 quando a câmera foca em 1 pessoa.
+- **Deduplicação de rostos (NMS/IoU + proximidade)** e **trava de zero sobreposição horizontal** entre painéis: impede completamente duplicar a mesma pessoa ou gerar grades com 3–4 painéis.
+- **Split-Screen máximo de 2 painéis (conservador):** só entra quando há **exatamente 2 pessoas relevantes em lados opostos E participação ativa das duas**, com **histerese temporal mínima (~1,75s)** para evitar alternância frenética. Na dúvida, mantém **tela cheia focada no falante ativo** (ou no rosto maior/mais central).
+- **Recorte seguro contra QR Codes, banners de patrocinador e lower-thirds**, preservando margem limpa nas bordas.
 - Também suporta modos **Split-Blur** (vídeo 16:9 centralizado sobre fundo desfocado) e **Centralizado**.
 
 ### 💬 Legendas Dinâmicas Estilo TikTok & Áudio Profissional
-- Sincronização palavra-por-palavra via **Groq Whisper (`whisper-large-v3-turbo`)** ou timestamps `json3` nativos do YouTube.
-- Destaque colorido na palavra falada, contorno grosso de alta legibilidade, manchete compacta no topo seguro (sem cobrir rostos), `@handle` discreto e **normalização de áudio (`loudnorm -14 LUFS`)**.
+- Sincronização palavra-por-palavra via **Groq Whisper (`whisper-large-v3-turbo`)** ou timestamps `json3` nativos do YouTube, com **normalização de números e expressões** (`50/50`, `50%`, `R$50`, `2 milhões`) e remoção de marcadores ruidosos (`>>`, `[Música]`).
+- Destaque colorido na palavra falada com posicionamento dinâmico seguro (sem cobrir o rosto do falante no split-screen), manchete compacta no topo seguro, `@handle` discreto e **normalização de áudio (`loudnorm -14 LUFS`)**.
 
 ### 📅 Lote Semanal 1-Clique & Piloto Automático 24/7
 - **Lote Semanal:** gera e agenda 3, 7 ou 14 dias de cortes de uma vez só.

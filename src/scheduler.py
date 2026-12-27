@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
 import time
 import uuid
@@ -9,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
+from src.generation_lock import GenerationBusy
 from src.profiles import ChannelProfile, get_profile, list_profiles
 
 
@@ -22,7 +24,37 @@ DEFAULT_AUTOPILOT: dict[str, Any] = {
 }
 
 _STATE_LOCK = threading.Lock()
-_GENERATION_LOCK = threading.Lock()
+
+MAX_DELAY_SECONDS = 2 * 3600  # atraso máximo tolerado para publicar
+MAX_GENERATION_ATTEMPTS = 3
+SCHEDULER_LOCK_PORT = 8781
+_instance_socket: socket.socket | None = None
+
+
+def _is_primary_scheduler() -> bool:
+    """Garante um único processo agendando (painel OU daemon). O SO libera a porta se o processo morrer."""
+    global _instance_socket
+    if _instance_socket is not None:
+        return True
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", SCHEDULER_LOCK_PORT))
+    except OSError:
+        sock.close()
+        return False
+    _instance_socket = sock
+    return True
+
+
+def _save_agenda_item(prof: ChannelProfile, item: dict[str, Any]) -> None:
+    """Atualiza só este item, sem desfazer inclusões/exclusões feitas durante o processamento."""
+    with _STATE_LOCK:
+        items = _load_json(prof.agenda_path, [])
+        for idx, current in enumerate(items):
+            if current.get("id") == item.get("id"):
+                items[idx] = item
+                _save_json(prof.agenda_path, items)
+                return
 
 
 def _local_now() -> datetime:
@@ -291,6 +323,18 @@ def _compute_upcoming_slots(
     return out
 
 
+def _remove_placeholders(prof: ChannelProfile, slot_iso: str) -> None:
+    """Tira o slot vazio do Piloto Automático quando o lote já preencheu aquele horário."""
+    with _STATE_LOCK:
+        items = _load_json(prof.agenda_path, [])
+        kept = [
+            it for it in items
+            if not (it.get("mode") == "auto_niche" and not it.get("folder_name") and it.get("scheduled_at") == slot_iso)
+        ]
+        if len(kept) != len(items):
+            _save_json(prof.agenda_path, kept)
+
+
 def run_weekly_batch(
     profile_id: str | None = None,
     days: int = 7,
@@ -322,23 +366,29 @@ def run_weekly_batch(
     emit(f"📦 Lote Semanal: gerando {len(slots)} corte(s) automático(s) para {prof.emoji} {prof.name}...")
     from src.pipeline import run_auto_niche_pipeline
 
+    scheduled_items: list[dict[str, Any]] = []
+    free_slots = iter(slots)
+
+    def schedule_ready_clip(clip) -> None:
+        slot_dt = next(free_slots)
+        slot_iso = slot_dt.strftime("%Y-%m-%dT%H:%M")
+        item = schedule_existing_clip(
+            folder_name=clip.folder_name,
+            scheduled_at_iso=slot_iso,
+            platforms=plats,
+            profile_id=prof.id,
+        )
+        _remove_placeholders(prof, slot_iso)
+        scheduled_items.append(item)
+        emit(f"📅 Agendado \"{clip.clip_plan.title}\" para {slot_dt.strftime('%d/%m %H:%M')}")
+
     clips = run_auto_niche_pipeline(
         profile_id=prof.id,
         num_clips=len(slots),
         max_clips_per_video=2,
         log=emit,
+        on_clip=schedule_ready_clip,
     )
-
-    scheduled_items: list[dict[str, Any]] = []
-    for clip, slot_dt in zip(clips, slots):
-        item = schedule_existing_clip(
-            folder_name=clip.folder_name,
-            scheduled_at_iso=slot_dt.strftime("%Y-%m-%dT%H:%M"),
-            platforms=plats,
-            profile_id=prof.id,
-        )
-        scheduled_items.append(item)
-        emit(f"📅 Agendado \"{clip.clip_plan.title}\" para {slot_dt.strftime('%d/%m %H:%M')}")
 
     return {
         "ok": True,
@@ -401,19 +451,29 @@ def process_due_jobs_for_profile(
 
     items = list_agenda(prof.id)
     for item in items:
-        if item.get("status") == "completed":
+        if item.get("status") in ("completed", "missed", "failed"):
             continue
         try:
             sched_dt = _parse_local_dt(str(item.get("scheduled_at", "")))
         except Exception:
             continue
 
+        now = _local_now()  # a geração demora; recalcula a cada item
         secs_until = (sched_dt - now).total_seconds()
+        has_pending = any(
+            (s or {}).get("status", "pending") == "pending" for s in (item.get("platform_states") or {}).values()
+        )
+        if has_pending and secs_until < -MAX_DELAY_SECONDS:
+            item["status"] = "missed"
+            item["last_error"] = "Horário perdido (computador desligado ou painel fechado)."
+            _save_agenda_item(prof, item)
+            changed += 1
+            continue
 
         # 1) Se for slot auto_niche ainda sem vídeo e está dentro da janela de preparo -> gera corte!
         if item.get("mode") == "auto_niche" and not item.get("folder_name") and secs_until <= lead_sec:
-            if not _GENERATION_LOCK.acquire(blocking=False):
-                continue
+            if not any(it.get("id") == item.get("id") for it in list_agenda(prof.id)):
+                continue  # removido enquanto outro item era processado
             try:
                 emit(f"🤖 [Piloto Automático • {prof.name}] Gerando corte para o horário {item['scheduled_at']}...")
                 from src.pipeline import run_auto_niche_pipeline
@@ -424,11 +484,17 @@ def process_due_jobs_for_profile(
                 item["title"] = clip.clip_plan.title
                 item["status"] = "scheduled"
                 changed += 1
+                _save_agenda_item(prof, item)
+            except GenerationBusy:
+                continue  # tenta de novo no próximo ciclo, sem contar como falha
             except Exception as exc:
                 item["last_error"] = str(exc)
+                item["attempts"] = int(item.get("attempts", 0)) + 1
+                if item["attempts"] >= MAX_GENERATION_ATTEMPTS:
+                    item["status"] = "failed"
+                _save_agenda_item(prof, item)
+                changed += 1
                 emit(f"⚠️ [Piloto Automático • {prof.name}] Erro ao gerar corte: {exc}")
-            finally:
-                _GENERATION_LOCK.release()
 
         # 2) Se já tem vídeo pronto, processa plataformas pendentes
         folder_name = str(item.get("folder_name") or "").strip()
@@ -482,14 +548,13 @@ def process_due_jobs_for_profile(
                 changed += 1
 
         item["status"] = _compute_item_status(pstates, has_video=True)
-
-    if changed:
-        with _STATE_LOCK:
-            _save_json(prof.agenda_path, items)
+        _save_agenda_item(prof, item)
     return changed
 
 
 def process_all_profiles(log: Callable[[str], None] | None = None) -> int:
+    if not _is_primary_scheduler():
+        return 0
     total = 0
     for prof in list_profiles():
         try:

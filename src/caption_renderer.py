@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,13 +54,116 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+_NOISE_TOKEN_RE = re.compile(r"^(?:>>+|<<+|\[.*?\]|\(.*?\)|♪+)$")
+_UNIT_WORDS = {
+    "mil",
+    "milhão",
+    "milhao",
+    "milhões",
+    "milhoes",
+    "bilhão",
+    "bilhao",
+    "bilhões",
+    "bilhoes",
+    "reais",
+    "dólares",
+    "dolares",
+}
+
+
+def normalize_caption_words(words: list[WordTiming]) -> list[WordTiming]:
+    """
+    Limpa ruídos de legenda automática (ex: '>>', '[Música]') e normaliza expressões numéricas
+    em português para leitura imediata em vídeos verticais:
+      - '50' + '/' + '50'  ou '50' + 'barra' + '50' -> '50/50'
+      - '50' + 'por' + 'cento' ou '50' + '%'        -> '50%'
+      - 'R$' + '10'                                 -> 'R$10'
+      - Mantém '10' + 'milhões' / '100' + 'mil' limpos e bem agrupados.
+    """
+    if not words:
+        return []
+
+    # 1) Remove tokens puramente ruidosos (ex: ">>", "[Música]")
+    clean: list[WordTiming] = []
+    for wt in words:
+        tok = re.sub(r"^(?:>>+|<<+)\s*", "", (wt.word or "").strip())
+        if not tok or _NOISE_TOKEN_RE.match(tok):
+            continue
+        clean.append(WordTiming(word=tok, start=wt.start, end=wt.end))
+
+    # 2) Combina padrões numéricos multi-token preservando start/end reais
+    out: list[WordTiming] = []
+    i = 0
+    n = len(clean)
+    while i < n:
+        cur = clean[i]
+        cur_low = cur.word.lower().rstrip(".,!?;:")
+        cur_num = re.fullmatch(r"\d+(?:[.,]\d+)?", cur.word)
+
+        # "50" + "por" + "cento" -> "50%"
+        if (
+            cur_num
+            and i + 2 < n
+            and clean[i + 1].word.lower() == "por"
+            and clean[i + 2].word.lower().rstrip(".,!?;:") == "cento"
+        ):
+            punct = clean[i + 2].word[len(clean[i + 2].word.rstrip(".,!?;:")) :]
+            out.append(WordTiming(word=f"{cur.word}%{punct}", start=cur.start, end=clean[i + 2].end))
+            i += 3
+            continue
+
+        # "50" + "%" -> "50%"
+        if cur_num and i + 1 < n and clean[i + 1].word.startswith("%"):
+            out.append(WordTiming(word=f"{cur.word}{clean[i + 1].word}", start=cur.start, end=clean[i + 1].end))
+            i += 2
+            continue
+
+        # "50" + "/" + "50" ou "50" + "barra" + "50" -> "50/50"
+        if (
+            cur_num
+            and i + 2 < n
+            and clean[i + 1].word.lower() in ("/", "barra")
+            and re.fullmatch(r"\d+(?:[.,]\d+)?[.,!?;:]?", clean[i + 2].word)
+        ):
+            out.append(
+                WordTiming(
+                    word=f"{cur.word}/{clean[i + 2].word}",
+                    start=cur.start,
+                    end=clean[i + 2].end,
+                )
+            )
+            i += 3
+            continue
+
+        # "cinquenta" + "cinquenta" ou "50" + "50" -> "50/50"
+        if (cur_low in ("50", "cinquenta")) and i + 1 < n:
+            nxt_clean = clean[i + 1].word.lower().rstrip(".,!?;:")
+            if nxt_clean in ("50", "cinquenta") and (clean[i + 1].start - cur.end) <= 0.35:
+                punct = clean[i + 1].word[len(clean[i + 1].word.rstrip(".,!?;:")) :]
+                out.append(WordTiming(word=f"50/50{punct}", start=cur.start, end=clean[i + 1].end))
+                i += 2
+                continue
+
+        # "R$" + "50" -> "R$50"
+        if cur.word.upper() in ("R$", "US$", "$") and i + 1 < n and re.match(r"^\d", clean[i + 1].word):
+            out.append(WordTiming(word=f"{cur.word}{clean[i + 1].word}", start=cur.start, end=clean[i + 1].end))
+            i += 2
+            continue
+
+        out.append(cur)
+        i += 1
+
+    return out
+
+
 def group_words_into_chunks(
     words: list[WordTiming],
     max_words: int = 3,
     max_chars: int = 20,
 ) -> list[CaptionChunk]:
     """Agrupa palavras em blocos curtos de alto impacto estilo TikTok/Reels."""
-    if not words:
+    norm_words = normalize_caption_words(words)
+    if not norm_words:
         return []
     chunks: list[CaptionChunk] = []
     buffer: list[WordTiming] = []
@@ -71,9 +175,12 @@ def group_words_into_chunks(
         chunks.append(CaptionChunk(words=list(buffer), start=buffer[0].start, end=buffer[-1].end))
         buffer = []
 
-    for wt in words:
+    for idx, wt in enumerate(norm_words):
         projected_len = sum(len(w.word) for w in buffer) + len(buffer) + len(wt.word)
-        if buffer and (len(buffer) >= max_words or projected_len > max_chars):
+        # Evita separar um número da sua unidade imediatamente seguinte (ex: "2" / "milhões")
+        prev_is_num = bool(buffer and re.fullmatch(r"(?:R\$|US\$|\$)?\d+(?:[.,]\d+)?", buffer[-1].word))
+        cur_is_unit = wt.word.lower().rstrip(".,!?;:") in _UNIT_WORDS
+        if buffer and not (prev_is_num and cur_is_unit) and (len(buffer) >= max_words or projected_len > max_chars):
             flush()
         buffer.append(wt)
         if wt.word.endswith((".", "!", "?", ";")):

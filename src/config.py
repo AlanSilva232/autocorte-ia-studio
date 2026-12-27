@@ -42,11 +42,12 @@ class AppConfig:
     video_width: int = 1080
     video_height: int = 1920
     video_fps: int = 30
-    clip_min_seconds: int = 62
+    clip_min_seconds: int = 40
     clip_max_seconds: int = 88
     crop_mode: str = "smart_face"  # smart_face | split_blur | center
     show_top_headline: bool = True
     audio_normalize: bool = True
+    trim_silences: bool = True
     intro_enabled: bool = True
     intro_voice: str = "pt-BR-AntonioNeural"
     intro_rate: str = "+8%"
@@ -86,11 +87,12 @@ class AppConfig:
             video_width=_env_int("VIDEO_WIDTH", 1080),
             video_height=_env_int("VIDEO_HEIGHT", 1920),
             video_fps=_env_int("VIDEO_FPS", 30),
-            clip_min_seconds=_env_int("CLIP_MIN_SECONDS", 62),
+            clip_min_seconds=_env_int("CLIP_MIN_SECONDS", 40),
             clip_max_seconds=_env_int("CLIP_MAX_SECONDS", 88),
             crop_mode=os.getenv("CROP_MODE", "smart_face").strip().lower() or "smart_face",
             show_top_headline=_env_bool("SHOW_TOP_HEADLINE", True),
             audio_normalize=_env_bool("AUDIO_NORMALIZE", True),
+            trim_silences=_env_bool("TRIM_SILENCES", True),
             intro_enabled=_env_bool("INTRO_ENABLED", True),
             intro_voice=os.getenv("INTRO_VOICE", "pt-BR-AntonioNeural").strip() or "pt-BR-AntonioNeural",
             intro_rate=os.getenv("INTRO_RATE", "+8%").strip() or "+8%",
